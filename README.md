@@ -19,7 +19,8 @@ docker compose ps
 
 Два сервиса: `backend` (Python 3.12 + FastAPI) и `postgres` (PostgreSQL 16).
 Порт API 8001 открыт только на локальном компьютере (внутри контейнера — 8000).
-БД доступна внутри сети Compose.
+PostgreSQL доступен внутри сети Compose и локально на порту 5432.
+В одном экземпляре PostgreSQL используются две базы: `workouts` — основная, `workouts_test` — тестовая.
 Учебные реквизиты БД: пользователь `workouts`, пароль `workouts_dev`, база `workouts`.
 
 ```sh
@@ -28,21 +29,17 @@ docker compose exec postgres psql -U workouts -d workouts -c '\dt'
 docker compose down
 ```
 
-`down` сохраняет том БД. SQL из `sql/001_init.sql` выполняется только при первой
+`down` сохраняет том БД. SQL из `sql/001_init.sql` и `sql/002_create_test_db.sql` выполняется только при первой
 инициализации пустого тома. Изменения SQL не применяются автоматически к существующей БД.
+Если том был создан ранее и тестовой базы ещё нет, выполните один раз:
+
+```powershell
+docker compose exec postgres psql -U workouts -d postgres -c "CREATE DATABASE workouts_test OWNER workouts;"
+```
 
 ## Как устроены данные
 
-**API пока не подключается к PostgreSQL:** нет SQL-запросов, ORM и драйвера БД.
-Готовые моки лежат в `app/mocks.py`: 2 участника, 2 тренировки и 1 запись.
-GET возвращает эти данные. POST возвращает переданные поля с примерным ID,
-PATCH возвращает пример изменённого объекта, DELETE — пустой ответ 204.
-**Изменения не сохраняются:** следующий GET вернёт исходные моки.
-ID в ответах POST фиксированные: 3 для участника/тренировки, 2 для записи.
-PostgreSQL содержит три пустые таблицы, его данные сохраняются в томе независимо от API.
-Остановка PostgreSQL не мешает работе API.
-
-Хранилища, счётчиков ID и блокировок нет. Это заглушки для демонстрации REST API.
+API использует PostgreSQL через SQLAlchemy Async и asyncpg. Изменения сохраняются в БД. Моки сохранены как исходные примеры, но не используются API.
 
 | Таблица | Поля |
 |---|---|
@@ -58,8 +55,7 @@ PostgreSQL содержит три пустые таблицы, его данн�
 
 API возвращает те же поля, что таблицы: целые числа остаются числами,
 даты передаются строками ISO 8601 с часовым поясом. В POST не передаются id/created_at.
-Проверки свободных мест, повторной записи и существования связанных объектов
-в POST пока не выполняются. Ограничения в SQL относятся к будущей работе с БД.
+Проверяются уникальность email, существование связанных объектов, повторная запись и вместимость. Запись и изменение вместимости сериализуются блокировкой строки тренировки.
 
 ## Ручки
 
@@ -80,7 +76,7 @@ API возвращает те же поля, что таблицы: целые �
 фильтров либо оба (условие AND). Отсутствие совпадений возвращает пустой список.
 
 POST → 201, GET/PATCH → 200, DELETE → 204 без тела.
-Ошибки: 404 — запрошенного объекта нет среди моков; 422 — неверный формат данных.
+Ошибки: 404 — запрошенного объекта нет в БД; 409 — конфликт данных; 422 — неверный формат данных.
 Неизвестные поля запрещены. PATCH не принимает null; пустой объект ничего не меняет.
 
 ## Примеры для Swagger
@@ -103,13 +99,13 @@ POST → 201, GET/PATCH → 200, DELETE → 204 без тела.
 }
 ```
 
-Пример записи участника (`POST /registrations`, ответ не сохраняется):
+Пример записи участника (`POST /registrations`):
 
 ```json
 {"participant_id": 2, "workout_id": 1}
 ```
 
-Пример изменения вместимости (`PATCH /workouts/1`, ответ не сохраняется):
+Пример изменения вместимости (`PATCH /workouts/1`):
 
 ```json
 {"capacity": 15}
@@ -120,6 +116,7 @@ POST → 201, GET/PATCH → 200, DELETE → 204 без тела.
 Python 3.12+; команды для PowerShell:
 
 ```powershell
+# Для запуска вне Docker нужен доступный PostgreSQL с применённым SQL.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 .venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8001
@@ -129,8 +126,45 @@ python -m venv .venv
 
 ## Файлы
 
-- `app/main.py` — 10 простых обработчиков.
+- `app/main.py` — 10 обработчиков API.
 - `app/schemas.py` — модели запросов и ответов Pydantic.
 - `app/mocks.py` — готовые моки в обычных списках и словарях.
+- `app/database.py` — подключение к PostgreSQL и управление сессиями.
+- `app/models.py` — модели SQLAlchemy.
+- `app/services.py` — бизнес-логика.
 - `sql/001_init.sql` — схема PostgreSQL, ограничения и индекс.
+- `sql/002_create_test_db.sql` — создание тестовой базы данных.
+- `tests/` — unit- и интеграционные тесты.
 - `Dockerfile`, `compose.yaml` — контейнеры.
+
+## Тесты и Allure (PowerShell)
+
+Запуск приложения и всех 24 тестов (14 unit-тестов и 10 интеграционных):
+
+```powershell
+docker compose up -d --build --wait
+python -m pip install -r requirements-dev.txt
+python -m pytest -v --alluredir=allure-results --clean-alluredir
+```
+
+Интеграционные тесты используют базу `workouts_test` в основном контейнере PostgreSQL.
+Для каждого теста создаётся отдельная схема, которая удаляется после завершения теста.
+Переменную `TEST_DATABASE_URL` вручную задавать не требуется. При необходимости её можно переопределить.
+
+Запуск только unit-тестов (без PostgreSQL):
+
+```powershell
+python -m pytest tests/test_services.py -v
+```
+
+Просмотр отчёта Allure через Docker без установки Allure CLI и Java:
+
+```powershell
+docker run -d --name allure-dashboard -p 127.0.0.1:5050:5050 -e CHECK_RESULTS_EVERY_SECONDS=3 -v "${PWD}/allure-results:/app/allure-results" frankescobar/allure-docker-service
+```
+
+Отчёт: http://localhost:5050/allure-docker-service/latest-report
+
+При повторном запуске тестов отчёт обновляется автоматически. Для запуска ранее созданного контейнера используйте `docker start allure-dashboard`.
+
+При наличии установленного Allure CLI отчёт также можно открыть командой `allure serve allure-results`.

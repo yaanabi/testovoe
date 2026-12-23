@@ -1,15 +1,22 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, model_validator
-
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
 Id = Annotated[int, Field(gt=0, le=2_147_483_647)]
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 
 
 class Schema(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, from_attributes=True)
 
 
 class ParticipantCreate(Schema):
@@ -32,6 +39,10 @@ class WorkoutCreate(Schema):
 
 class Workout(WorkoutCreate):
     id: Id
+
+    @field_serializer("starts_at", when_used="json")
+    def serialize_starts_at(self, value: datetime) -> datetime:
+        return value.astimezone(timezone.utc)
 
 
 class WorkoutUpdate(Schema):

@@ -1,78 +1,82 @@
-from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.mocks import participants, registrations, workouts
+from app.database import get_session
+from app.services import Conflict, NotFound, WorkoutService
 from app.schemas import (
     Participant, ParticipantCreate, Registration, RegistrationCreate,
     Workout, WorkoutCreate, WorkoutUpdate,
 )
 
-app = FastAPI(
-    title="Спортивные тренировки",
-    description="моки.",
-)
+app = FastAPI(title="Спортивные тренировки", description="REST API с PostgreSQL.")
+
+
+def get_service(session: Annotated[AsyncSession, Depends(get_session)]):
+    return WorkoutService(session)
+
+
+Service = Annotated[WorkoutService, Depends(get_service)]
+
+
+@app.exception_handler(NotFound)
+async def not_found_handler(request: Request, exc: NotFound):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(Conflict)
+async def conflict_handler(request: Request, exc: Conflict):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 @app.get("/participants", response_model=list[Participant], tags=["Участники"])
-def list_participants():
-    return participants
+async def list_participants(service: Service):
+    return await service.list_participants()
 
 
 @app.post("/participants", response_model=Participant, status_code=201, tags=["Участники"])
-def create_participant(payload: ParticipantCreate):
-    return {"id": 3, **payload.model_dump(), "created_at": datetime.now(timezone.utc)}
+async def create_participant(service: Service, payload: ParticipantCreate):
+    return await service.create_participant(payload)
 
 
 @app.get("/participants/{id}", response_model=Participant, tags=["Участники"])
-def get_participant(id: int):
-    for participant in participants:
-        if participant["id"] == id:
-            return participant
-    raise HTTPException(status_code=404, detail="Участник не найден")
+async def get_participant(service: Service, id: int):
+    return await service.get_participant(id)
 
 
 @app.get("/workouts", response_model=list[Workout], tags=["Тренировки"])
-def list_workouts():
-    return workouts
+async def list_workouts(service: Service):
+    return await service.list_workouts()
 
 
 @app.post("/workouts", response_model=Workout, status_code=201, tags=["Тренировки"])
-def create_workout(payload: WorkoutCreate):
-    return {"id": 3, **payload.model_dump()}
+async def create_workout(service: Service, payload: WorkoutCreate):
+    return await service.create_workout(payload)
 
 
 @app.get("/workouts/{id}", response_model=Workout, tags=["Тренировки"])
-def get_workout(id: int):
-    for workout in workouts:
-        if workout["id"] == id:
-            return workout
-    raise HTTPException(status_code=404, detail="Тренировка не найдена")
+async def get_workout(service: Service, id: int):
+    return await service.get_workout(id)
 
 
 @app.patch("/workouts/{id}", response_model=Workout, tags=["Тренировки"])
-def update_workout(id: int, payload: WorkoutUpdate):
-    workout = get_workout(id)
-    return {**workout, **payload.model_dump(exclude_unset=True)}
+async def update_workout(service: Service, id: int, payload: WorkoutUpdate):
+    return await service.update_workout(id, payload)
 
 
 @app.get("/registrations", response_model=list[Registration], tags=["Записи"])
-def list_registrations(participant_id: int | None = None, workout_id: int | None = None):
-    return [
-        registration for registration in registrations
-        if (participant_id is None or registration["participant_id"] == participant_id)
-        and (workout_id is None or registration["workout_id"] == workout_id)
-    ]
+async def list_registrations(service: Service, participant_id: int | None = None, workout_id: int | None = None):
+    return await service.list_registrations(participant_id, workout_id)
 
 
 @app.post("/registrations", response_model=Registration, status_code=201, tags=["Записи"])
-def create_registration(payload: RegistrationCreate):
-    return {"id": 2, **payload.model_dump(), "created_at": datetime.now(timezone.utc)}
+async def create_registration(service: Service, payload: RegistrationCreate):
+    return await service.create_registration(payload)
 
 
 @app.delete("/registrations/{id}", status_code=204, tags=["Записи"])
-def delete_registration(id: int):
-    for registration in registrations:
-        if registration["id"] == id:
-            return Response(status_code=204)
-    raise HTTPException(status_code=404, detail="Запись не найдена")
+async def delete_registration(service: Service, id: int):
+    await service.delete_registration(id)
+    return Response(status_code=204)
